@@ -163,6 +163,7 @@ pub struct ServerShortcut {
     pub name: String,
     pub address: String,
     pub ping_ms: Option<u32>,
+    pub players: Option<(i32, i32)>,
 }
 
 /// Preset kits offered during first-time onboarding.

@@ -1191,15 +1191,22 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
                 FontWeight::Medium,
                 TextAlign::Left,
             );
-            let ping_text = match srv.ping_ms {
-                Some(ms) => format!("{} · {ms} ms", srv.address),
-                None => srv.address.clone(),
+            let ping_text = match (srv.ping_ms, srv.players) {
+                (Some(ms), Some((online, max))) => {
+                    format!("{} · {ms} ms · {online}/{max}", srv.address)
+                }
+                (Some(ms), None) => format!("{} · {ms} ms", srv.address),
+                (None, _) => format!("{} · offline / -- ms", srv.address),
             };
             draw.push_text(
                 Rect::new(row.x + 12.0, row.y + 25.0, row.w - 150.0, 16.0),
                 ping_text,
                 11.0,
-                SUCCESS,
+                if srv.ping_ms.is_some() {
+                    SUCCESS
+                } else {
+                    TEXT_MUTED
+                },
                 FontRole::Mono,
                 FontWeight::Regular,
                 TextAlign::Left,

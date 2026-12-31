@@ -97,12 +97,14 @@ impl TocoAppState {
                 ServerShortcut {
                     name: "Servidor Local (Teste)".to_string(),
                     address: "127.0.0.1:25565".to_string(),
-                    ping_ms: Some(1),
+                    ping_ms: None,
+                    players: None,
                 },
                 ServerShortcut {
                     name: "Arena PvP 1.8.9".to_string(),
                     address: "play.example.net".to_string(),
-                    ping_ms: Some(24),
+                    ping_ms: None,
+                    players: None,
                 },
             ],
             selected_kit: ModKit::Pvp,

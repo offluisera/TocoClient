@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 use toco_account::AuthState;
@@ -18,7 +18,7 @@ use toco_assets::{
 };
 use toco_audio::AudioConfig;
 use toco_mods::default_mod_catalog;
-use toco_net::DEFAULT_MINECRAFT_PORT;
+use toco_net::{DEFAULT_MINECRAFT_PORT, ping_server};
 use toco_render::{FreeCamera, RenderError, UiDrawList, UiRenderer};
 use toco_sim::TICKS_PER_SECOND;
 use toco_social::{DISCORD_APP_NAME, MockProvider, MusicProvider};
@@ -48,6 +48,11 @@ enum AppError {
 enum UserEvent {
     AssetsStatus(AssetSyncUiState),
     WorldTexturesLoaded(Box<BlockTextureArray>),
+    ServerPingUpdated {
+        index: usize,
+        ping_ms: Option<u32>,
+        players: Option<(i32, i32)>,
+    },
 }
 
 struct TocoApplication {
@@ -150,6 +155,27 @@ impl TocoApplication {
                 }
             }
         });
+    }
+
+    fn start_recent_server_pings(&self) {
+        for (index, srv) in self.ui_state.recent_servers.iter().enumerate() {
+            let address = srv.address.clone();
+            let proxy = self.event_proxy.clone();
+            self.services_rt.spawn(async move {
+                let (ping_ms, players) = match ping_server(&address, Duration::from_secs(3)).await {
+                    Ok(report) => (
+                        Some(report.latency_ms),
+                        Some((report.status.players_online, report.status.players_max)),
+                    ),
+                    Err(_) => (None, None),
+                };
+                let _ = proxy.send_event(UserEvent::ServerPingUpdated {
+                    index,
+                    ping_ms,
+                    players,
+                });
+            });
+        }
     }
 
     fn start_assets_download(&self) {
@@ -365,6 +391,7 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.start_local_assets_check();
+        self.start_recent_server_pings();
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -379,6 +406,17 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                     tracing::info!("uploaded official 1.8.9 block Texture2DArray mipmaps");
                 }
                 self.request_redraw();
+            }
+            UserEvent::ServerPingUpdated {
+                index,
+                ping_ms,
+                players,
+            } => {
+                if let Some(srv) = self.ui_state.recent_servers.get_mut(index) {
+                    srv.ping_ms = ping_ms;
+                    srv.players = players;
+                    self.request_redraw();
+                }
             }
         }
     }

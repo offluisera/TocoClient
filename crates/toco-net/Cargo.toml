@@ -9,5 +9,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aes.workspace = true
+cfb8.workspace = true
+flate2.workspace = true
+hickory-resolver.workspace = true
+rsa.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
 thiserror.workspace = true
 toco-protocol.workspace = true
+tokio.workspace = true
+tracing.workspace = true
