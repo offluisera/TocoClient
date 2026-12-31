@@ -2,12 +2,18 @@
 //!
 //! Launches a single native `winit` + `wgpu` window hosting the integrated Toco interface
 //! (Login, Onboarding, Home, Mods, Profiles, Settings) without Java, Tauri, or an embedded browser.
+//! All network and disk operations (such as Mojang 1.8.9 asset downloads) run strictly on the
+//! dedicated background services runtime and communicate back via `EventLoopProxy`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use thiserror::Error;
 use toco_account::AuthState;
-use toco_assets::decode_brand_icon;
+use toco_assets::{
+    DownloadConfig, check_local_1_8_9_integrity, decode_brand_icon, default_game_dir,
+    ensure_1_8_9_assets,
+};
 use toco_audio::AudioConfig;
 use toco_mods::default_mod_catalog;
 use toco_net::DEFAULT_MINECRAFT_PORT;
@@ -17,13 +23,13 @@ use toco_social::{DISCORD_APP_NAME, MockProvider, MusicProvider};
 use toco_ui::theme::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
-use toco_ui::{FrameLimitMode, TocoAppState, UiAction, build_frame};
+use toco_ui::{AssetSyncUiState, FrameLimitMode, TocoAppState, UiAction, build_frame};
 use toco_update::SemVer;
 use toco_world::target_protocol;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 
@@ -31,8 +37,15 @@ use winit::window::{Icon, Window, WindowAttributes, WindowId};
 enum AppError {
     #[error("failed to initialize event loop: {0}")]
     EventLoop(#[from] winit::error::EventLoopError),
+    #[error("failed to initialize background services runtime: {0}")]
+    ServicesRuntime(#[from] std::io::Error),
     #[error("renderer error: {0}")]
     Render(#[from] RenderError),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum UserEvent {
+    AssetsStatus(AssetSyncUiState),
 }
 
 struct TocoApplication {
@@ -44,10 +57,13 @@ struct TocoApplication {
     auth: AuthState,
     music: MockProvider,
     audio: AudioConfig,
+    services_rt: tokio::runtime::Runtime,
+    event_proxy: EventLoopProxy<UserEvent>,
+    initial_check_started: bool,
 }
 
 impl TocoApplication {
-    fn new() -> Self {
+    fn new(services_rt: tokio::runtime::Runtime, event_proxy: EventLoopProxy<UserEvent>) -> Self {
         let catalog = default_mod_catalog();
         Self {
             window: None,
@@ -58,6 +74,9 @@ impl TocoApplication {
             auth: AuthState::SignedOut,
             music: MockProvider,
             audio: AudioConfig::default(),
+            services_rt,
+            event_proxy,
+            initial_check_started: false,
         }
     }
 
@@ -65,6 +84,64 @@ impl TocoApplication {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    fn start_local_assets_check(&mut self) {
+        if self.initial_check_started {
+            return;
+        }
+        self.initial_check_started = true;
+        let proxy = self.event_proxy.clone();
+        self.services_rt.spawn_blocking(move || {
+            let status = match check_local_1_8_9_integrity(&default_game_dir()) {
+                Ok(true) => AssetSyncUiState::Ready,
+                Ok(false) => AssetSyncUiState::NotDownloaded,
+                Err(err) => {
+                    tracing::warn!(%err, "local 1.8.9 asset check failed");
+                    AssetSyncUiState::NotDownloaded
+                }
+            };
+            let _ = proxy.send_event(UserEvent::AssetsStatus(status));
+        });
+    }
+
+    fn start_assets_download(&self) {
+        let proxy = self.event_proxy.clone();
+        self.services_rt.spawn(async move {
+            let config = DownloadConfig::default();
+            let last_pct = Arc::new(AtomicU8::new(u8::MAX));
+            let progress_proxy = proxy.clone();
+
+            let result = ensure_1_8_9_assets(&config, move |progress| {
+                let pct = progress.percent();
+                let prev = last_pct.swap(pct, Ordering::Relaxed);
+                if prev != pct || progress.completed_files == progress.total_files {
+                    let _ = progress_proxy.send_event(UserEvent::AssetsStatus(
+                        AssetSyncUiState::Downloading {
+                            percent: pct,
+                            completed_files: progress.completed_files,
+                            total_files: progress.total_files,
+                        },
+                    ));
+                }
+            })
+            .await;
+
+            match result {
+                Ok(installed) => {
+                    tracing::info!(
+                        total_objects = installed.total_objects,
+                        downloaded_objects = installed.downloaded_objects,
+                        "Minecraft 1.8.9 assets verified and ready"
+                    );
+                    let _ = proxy.send_event(UserEvent::AssetsStatus(AssetSyncUiState::Ready));
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "Minecraft 1.8.9 asset download failed");
+                    let _ = proxy.send_event(UserEvent::AssetsStatus(AssetSyncUiState::Failed));
+                }
+            }
+        });
     }
 
     fn handle_action(&mut self, action: UiAction) {
@@ -86,6 +163,9 @@ impl TocoApplication {
                     tracing::info!(server = %addr, "joining server requested");
                 }
             }
+            UiAction::DownloadGameAssets => {
+                self.start_assets_download();
+            }
         }
 
         if let Some(renderer) = &mut self.renderer {
@@ -94,7 +174,7 @@ impl TocoApplication {
     }
 }
 
-impl ApplicationHandler for TocoApplication {
+impl ApplicationHandler<UserEvent> for TocoApplication {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -148,6 +228,16 @@ impl ApplicationHandler for TocoApplication {
         window.request_redraw();
         self.window = Some(window);
         self.renderer = Some(renderer);
+        self.start_local_assets_check();
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::AssetsStatus(status) => {
+                self.ui_state.assets_status = status;
+                self.request_redraw();
+            }
+        }
     }
 
     fn window_event(
@@ -276,8 +366,14 @@ fn run() -> Result<(), AppError> {
         version = format!("{}.{}.{}", ver.major, ver.minor, ver.patch),
         "starting Toco Client"
     );
-    let event_loop = EventLoop::new()?;
-    let mut app = TocoApplication::new();
+    let services_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("toco-services")
+        .enable_all()
+        .build()?;
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let proxy = event_loop.create_proxy();
+    let mut app = TocoApplication::new(services_rt, proxy);
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -301,10 +397,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn application_boots_with_original_account_gating() {
-        let app = TocoApplication::new();
-        assert!(!app.auth.can_play());
-        assert!(!app.ui_state.account.can_play());
+    fn client_version_and_account_gating_defaults() {
+        let auth = AuthState::SignedOut;
+        let ui = TocoAppState::new(default_mod_catalog());
+        assert!(!auth.can_play());
+        assert!(!ui.account.can_play());
+        assert_eq!(ui.assets_status, AssetSyncUiState::Checking);
         assert_eq!(current_client_version().minor, 1);
     }
 }

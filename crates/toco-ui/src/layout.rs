@@ -13,8 +13,8 @@ use toco_render::primitives::{
 use crate::app::TocoAppState;
 use crate::i18n::{Locale, OFFICIAL_DISCLAIMER, TextKey, t};
 use crate::model::{
-    AccountUiState, AuthFailReason, ControlId, FrameLimitMode, HitRegion, ModFilter, ModKit,
-    Screen, ServerRestriction,
+    AccountUiState, AssetSyncUiState, AuthFailReason, ControlId, FrameLimitMode, HitRegion,
+    ModFilter, ModKit, Screen, ServerRestriction,
 };
 use crate::theme::{
     ACCENT, BG, BORDER, COMPACT_SIDEBAR_BREAKPOINT, DANGER, FOCUS_RING_WIDTH, ON_PRIMARY, PRIMARY,
@@ -800,7 +800,7 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
     let locale = state.locale;
 
     // Hero card
-    let hero_h = 256.0;
+    let hero_h = 276.0;
     let hero = Rect::new(content.x, content.y, content.w, hero_h);
     draw.push_bordered_rect(hero, RADIUS_PANEL, SURFACE, 1.0, BORDER);
 
@@ -811,7 +811,12 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         PRIMARY,
     );
 
-    // Mascot on right side of hero card
+    // Mascot reacts to live asset sync status (briefing section 3)
+    let hero_pose = match state.assets_status {
+        AssetSyncUiState::Downloading { .. } => MascotPose::Running,
+        AssetSyncUiState::Failed => MascotPose::Confused,
+        _ => MascotPose::Idle,
+    };
     let mascot_size = 200.0_f32.min(hero.h - 32.0);
     draw.push_sprite(
         Rect::new(
@@ -820,7 +825,7 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
             mascot_size,
             mascot_size,
         ),
-        SpriteId::Mascot(MascotPose::Idle),
+        SpriteId::Mascot(hero_pose),
         1.0,
     );
 
@@ -829,14 +834,14 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
 
     // Edition badge
     draw.push_bordered_rect(
-        Rect::new(tx, hero.y + 24.0, 232.0, 26.0),
+        Rect::new(tx, hero.y + 22.0, 232.0, 26.0),
         RADIUS_CONTROL,
         SURFACE_SUBTLE,
         1.0,
         BORDER,
     );
     draw.push_text(
-        Rect::new(tx + 10.0, hero.y + 28.0, 212.0, 18.0),
+        Rect::new(tx + 10.0, hero.y + 26.0, 212.0, 18.0),
         t(locale, TextKey::EditionBadge),
         12.0,
         ACCENT,
@@ -852,7 +857,7 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         .unwrap_or_else(|| t(locale, TextKey::HomeGuestName));
     let greeting = format!("{} {player_name}", t(locale, TextKey::HomeGreetingPrefix));
     draw.push_text(
-        Rect::new(tx, hero.y + 60.0, text_w, 36.0),
+        Rect::new(tx, hero.y + 56.0, text_w, 36.0),
         greeting,
         28.0,
         TEXT,
@@ -867,12 +872,12 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
     } else {
         t(locale, TextKey::HomePlayLockedCta)
     };
-    let play_w = 290.0_f32.min(text_w);
+    let play_w = 276.0_f32.min(text_w);
     draw_primary_button(
         state,
         draw,
         ControlId::HomePlay,
-        Rect::new(tx, hero.y + 114.0, play_w, 56.0),
+        Rect::new(tx, hero.y + 106.0, play_w, 56.0),
         play_label,
         17.0,
     );
@@ -885,7 +890,7 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         t(locale, TextKey::HomeActiveModsSuffix)
     );
     draw.push_text(
-        Rect::new(tx, hero.y + 182.0, text_w, 22.0),
+        Rect::new(tx, hero.y + 172.0, text_w, 20.0),
         summary,
         13.0,
         TEXT_MUTED,
@@ -901,7 +906,7 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         (TEXT_MUTED, t(locale, TextKey::HomePlayRequiresLogin))
     };
     draw.push_text(
-        Rect::new(tx, hero.y + 208.0, text_w, 32.0),
+        Rect::new(tx, hero.y + 195.0, text_w, 20.0),
         sub_status.1,
         12.0,
         sub_status.0,
@@ -909,6 +914,123 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         FontWeight::Regular,
         TextAlign::Left,
     );
+
+    // Compact 1.8.9 Mojang asset sync bar / trigger (never a second orange button)
+    let strip = Rect::new(tx, hero.y + 222.0, text_w, 36.0);
+    draw.push_bordered_rect(strip, RADIUS_CONTROL, SURFACE_SUBTLE, 1.0, BORDER);
+    match state.assets_status {
+        AssetSyncUiState::Checking => {
+            draw.push_text(
+                Rect::new(strip.x + 12.0, strip.y, strip.w - 24.0, strip.h),
+                t(locale, TextKey::HomeAssetsChecking),
+                12.0,
+                TEXT_MUTED,
+                FontRole::Mono,
+                FontWeight::Regular,
+                TextAlign::Left,
+            );
+        }
+        AssetSyncUiState::NotDownloaded => {
+            let btn_w = 172.0_f32.min(strip.w * 0.48);
+            draw.push_text(
+                Rect::new(strip.x + 12.0, strip.y, strip.w - btn_w - 24.0, strip.h),
+                t(locale, TextKey::HomeAssetsMissing),
+                12.0,
+                TEXT_MUTED,
+                FontRole::Ui,
+                FontWeight::Regular,
+                TextAlign::Left,
+            );
+            draw_secondary_button(
+                state,
+                draw,
+                ControlId::HomeDownloadAssets,
+                Rect::new(strip.x + strip.w - btn_w - 4.0, strip.y + 4.0, btn_w, 28.0),
+                t(locale, TextKey::HomeAssetsDownloadBtn),
+                Some(ACCENT),
+            );
+        }
+        AssetSyncUiState::Downloading {
+            percent,
+            completed_files,
+            total_files,
+        } => {
+            let bar_w = (strip.w - 24.0).max(40.0);
+            let fill_w = bar_w * (f32::from(percent.min(100)) / 100.0);
+            draw.push_rect(
+                Rect::new(strip.x + 12.0, strip.y + 24.0, bar_w, 6.0),
+                3.0,
+                BORDER,
+            );
+            if fill_w > 1.0 {
+                draw.push_rect(
+                    Rect::new(strip.x + 12.0, strip.y + 24.0, fill_w, 6.0),
+                    3.0,
+                    PRIMARY,
+                );
+            }
+            let progress_label = if total_files > 0 {
+                format!(
+                    "{} · {}% ({}/{})",
+                    t(locale, TextKey::HomeAssetsDownloading),
+                    percent,
+                    completed_files,
+                    total_files
+                )
+            } else {
+                format!(
+                    "{} · {}%",
+                    t(locale, TextKey::HomeAssetsDownloading),
+                    percent
+                )
+            };
+            draw.push_text(
+                Rect::new(strip.x + 12.0, strip.y + 4.0, bar_w, 18.0),
+                progress_label,
+                11.0,
+                TEXT,
+                FontRole::Mono,
+                FontWeight::Medium,
+                TextAlign::Left,
+            );
+        }
+        AssetSyncUiState::Ready => {
+            draw.push_rect(
+                Rect::new(strip.x + 12.0, strip.y + 14.0, 8.0, 8.0),
+                4.0,
+                SUCCESS,
+            );
+            draw.push_text(
+                Rect::new(strip.x + 28.0, strip.y, strip.w - 40.0, strip.h),
+                t(locale, TextKey::HomeAssetsReady),
+                12.0,
+                SUCCESS,
+                FontRole::Mono,
+                FontWeight::Medium,
+                TextAlign::Left,
+            );
+        }
+        AssetSyncUiState::Failed => {
+            let btn_w = 132.0_f32.min(strip.w * 0.42);
+            draw.push_text(
+                Rect::new(strip.x + 12.0, strip.y, strip.w - btn_w - 24.0, strip.h),
+                t(locale, TextKey::HomeAssetsFailed),
+                11.0,
+                DANGER,
+                FontRole::Ui,
+                FontWeight::Regular,
+                TextAlign::Left,
+            );
+            draw_secondary_button(
+                state,
+                draw,
+                ControlId::HomeDownloadAssets,
+                Rect::new(strip.x + strip.w - btn_w - 4.0, strip.y + 4.0, btn_w, 28.0),
+                t(locale, TextKey::StateErrorRetry),
+                Some(DANGER),
+            );
+        }
+    }
 
     // Lower two-column cards: Recent Servers + Updates
     let lower_y = hero.y + hero.h + SPACE_XL;

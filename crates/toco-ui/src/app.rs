@@ -2,8 +2,8 @@
 
 use crate::i18n::Locale;
 use crate::model::{
-    AccountUiState, AuthFailReason, ControlId, HitRegion, ModCategory, ModFilter, ModItem, ModKit,
-    ProfileItem, Screen, ServerRestriction, ServerShortcut, UiAction, UiSettings,
+    AccountUiState, AssetSyncUiState, AuthFailReason, ControlId, HitRegion, ModCategory, ModFilter,
+    ModItem, ModKit, ProfileItem, Screen, ServerRestriction, ServerShortcut, UiAction, UiSettings,
 };
 
 /// Root interactive state driving all native Toco screens.
@@ -12,6 +12,7 @@ pub struct TocoAppState {
     pub locale: Locale,
     pub screen: Screen,
     pub account: AccountUiState,
+    pub assets_status: AssetSyncUiState,
     pub settings: UiSettings,
     pub mods: Vec<ModItem>,
     pub mod_filter: ModFilter,
@@ -81,6 +82,7 @@ impl TocoAppState {
             locale: Locale::PtBr,
             screen: Screen::Home,
             account: AccountUiState::SignedOut,
+            assets_status: AssetSyncUiState::Checking,
             settings: UiSettings::default(),
             mods,
             mod_filter: ModFilter::All,
@@ -365,6 +367,18 @@ impl TocoAppState {
                 } else {
                     self.screen = Screen::Login;
                     self.status_banner = None;
+                    UiAction::None
+                }
+            }
+            ControlId::HomeDownloadAssets => {
+                if !matches!(self.assets_status, AssetSyncUiState::Downloading { .. }) {
+                    self.assets_status = AssetSyncUiState::Downloading {
+                        percent: 0,
+                        completed_files: 0,
+                        total_files: 0,
+                    };
+                    UiAction::DownloadGameAssets
+                } else {
                     UiAction::None
                 }
             }

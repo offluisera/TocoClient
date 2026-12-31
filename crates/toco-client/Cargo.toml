@@ -25,6 +25,7 @@ toco-social.workspace = true
 toco-ui.workspace = true
 toco-update.workspace = true
 toco-world.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit.workspace = true

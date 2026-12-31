@@ -140,6 +140,12 @@ pub enum TextKey {
     SettingsFreeNotice,
     StateLoading,
     StateErrorRetry,
+    HomeAssetsChecking,
+    HomeAssetsMissing,
+    HomeAssetsDownloadBtn,
+    HomeAssetsDownloading,
+    HomeAssetsReady,
+    HomeAssetsFailed,
 }
 
 /// Resolves a [`TextKey`] into localized text for the active [`Locale`].
@@ -414,6 +420,22 @@ pub const fn t(locale: Locale, key: TextKey) -> &'static str {
         (Locale::EnUs, TextKey::StateLoading) => "Loading...",
         (Locale::PtBr, TextKey::StateErrorRetry) => "Tentar de novo",
         (Locale::EnUs, TextKey::StateErrorRetry) => "Try again",
+        (Locale::PtBr, TextKey::HomeAssetsChecking) => "Verificando arquivos 1.8.9...",
+        (Locale::EnUs, TextKey::HomeAssetsChecking) => "Checking 1.8.9 files...",
+        (Locale::PtBr, TextKey::HomeAssetsMissing) => "Arquivos 1.8.9 ainda não baixados",
+        (Locale::EnUs, TextKey::HomeAssetsMissing) => "1.8.9 files not downloaded yet",
+        (Locale::PtBr, TextKey::HomeAssetsDownloadBtn) => "Baixar arquivos 1.8.9",
+        (Locale::EnUs, TextKey::HomeAssetsDownloadBtn) => "Download 1.8.9 files",
+        (Locale::PtBr, TextKey::HomeAssetsDownloading) => "Baixando 1.8.9",
+        (Locale::EnUs, TextKey::HomeAssetsDownloading) => "Downloading 1.8.9",
+        (Locale::PtBr, TextKey::HomeAssetsReady) => "Arquivos 1.8.9 verificados (SHA-1 OK)",
+        (Locale::EnUs, TextKey::HomeAssetsReady) => "1.8.9 files verified (SHA-1 OK)",
+        (Locale::PtBr, TextKey::HomeAssetsFailed) => {
+            "Falha ao baixar arquivos. Confira sua internet e tente de novo."
+        }
+        (Locale::EnUs, TextKey::HomeAssetsFailed) => {
+            "Download failed. Check your internet and try again."
+        }
     }
 }
 

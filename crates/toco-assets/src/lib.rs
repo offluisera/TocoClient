@@ -1,8 +1,22 @@
-//! Asset management: embedded original Toco brand artwork and future Mojang 1.8.9 runtime downloader.
+//! Asset management: embedded original Toco brand artwork, resumable Mojang 1.8.9 downloader,
+//! SHA-1 verification, and safe `client.jar` asset extraction (`assets/minecraft/**` only).
 //!
-//! Minecraft assets are NEVER stored in this repository or bundled with the client.
+//! Minecraft files are NEVER stored in this repository, tests, or installer.
+
+pub mod downloader;
+pub mod integrity;
+pub mod jar;
+pub mod manifest;
 
 use thiserror::Error;
+
+pub use downloader::{
+    DownloadConfig, DownloadProgress, DownloadStage, InstalledAssets, check_local_1_8_9_integrity,
+    ensure_1_8_9_assets,
+};
+pub use integrity::default_game_dir;
+pub use jar::SafeJarReader;
+pub use manifest::TARGET_MINECRAFT_VERSION;
 
 /// Embedded Toco mascot poses extracted from original Toco brand artwork.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,12 +43,62 @@ pub struct DecodedImage {
     pub rgba: Vec<u8>,
 }
 
-/// Errors produced when decoding or validating Toco assets.
+/// Errors produced when decoding, downloading, verifying, or reading Toco/Minecraft assets.
 #[derive(Debug, Error)]
 pub enum AssetError {
     /// Embedded PNG could not be decoded.
     #[error("failed to decode embedded asset: {0}")]
     Decode(#[from] image::ImageError),
+    /// Filesystem I/O failure.
+    #[error("asset I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// ZIP/JAR read failure.
+    #[error("archive read error: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    /// HTTP network or status error.
+    #[error("download error: {0}")]
+    Http(String),
+    /// Manifest or asset index JSON parse error.
+    #[error("invalid manifest JSON: {0}")]
+    Json(String),
+    /// Requested Minecraft version was missing from Mojang's manifest.
+    #[error("Minecraft version '{0}' was not found in version manifest")]
+    VersionNotFound(String),
+    /// Malformed SHA-1 string (must be 40 hex characters).
+    #[error("invalid SHA-1 format: {0}")]
+    InvalidSha1Format(String),
+    /// URL failed HTTPS / Mojang host allowlist verification.
+    #[error("disallowed download URL: {0}")]
+    DisallowedUrl(String),
+    /// File exceeded the configured safety byte cap.
+    #[error("file from {url} is too large ({size} bytes, limit {limit} bytes)")]
+    FileTooLarge { url: String, size: u64, limit: u64 },
+    /// Downloaded file byte length did not match the manifest.
+    #[error("size mismatch for {url}: expected {expected} bytes, got {actual}")]
+    SizeMismatch {
+        url: String,
+        expected: u64,
+        actual: u64,
+    },
+    /// Downloaded file failed SHA-1 integrity verification.
+    #[error("SHA-1 mismatch for {path}: expected {expected}, got {actual}")]
+    ChecksumMismatch {
+        path: String,
+        expected: String,
+        actual: String,
+    },
+    /// ZIP/JAR contained an unsafe path (`..`, absolute path, or backslash).
+    #[error("unsafe archive path rejected: {0}")]
+    UnsafeArchivePath(String),
+    /// Attempted to read a forbidden entry (such as `.class` or outside `assets/minecraft/`).
+    #[error("forbidden JAR entry rejected (only assets/minecraft/** is allowed): {0}")]
+    ForbiddenJarEntry(String),
+    /// Archive exceeded maximum allowed number of entries.
+    #[error("archive has {count} entries, exceeding limit of {limit}")]
+    TooManyArchiveEntries { count: usize, limit: usize },
+    /// Single archive entry exceeded maximum uncompressed byte cap.
+    #[error("archive entry '{path}' ({size} bytes) exceeds limit of {limit} bytes")]
+    ArchiveEntryTooLarge { path: String, size: u64, limit: u64 },
 }
 
 const MASCOT_IDLE_PNG: &[u8] = include_bytes!("../../../assets/mascot/toco-parado.png");

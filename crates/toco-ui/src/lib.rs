@@ -11,8 +11,9 @@ pub use app::TocoAppState;
 pub use i18n::{Locale, OFFICIAL_DISCLAIMER};
 pub use layout::build_frame;
 pub use model::{
-    AccountUiState, AuthFailReason, ControlId, FrameLimitMode, ModCategory, ModFilter, ModItem,
-    ModKit, ProfileItem, Screen, ServerRestriction, ServerShortcut, UiAction, UiSettings,
+    AccountUiState, AssetSyncUiState, AuthFailReason, ControlId, FrameLimitMode, ModCategory,
+    ModFilter, ModItem, ModKit, ProfileItem, Screen, ServerRestriction, ServerShortcut, UiAction,
+    UiSettings,
 };
 
 #[cfg(test)]
@@ -98,5 +99,34 @@ mod tests {
         assert!(!settings.telemetry_enabled);
         assert!(!settings.discord_show_server);
         assert!(settings.discord_enabled);
+    }
+
+    #[test]
+    fn asset_sync_states_render_and_trigger_download_action() {
+        let mut state = TocoAppState::new(sample_mods());
+        let mut draw = UiDrawList::default();
+        for status in [
+            AssetSyncUiState::Checking,
+            AssetSyncUiState::NotDownloaded,
+            AssetSyncUiState::Downloading {
+                percent: 42,
+                completed_files: 500,
+                total_files: 1200,
+            },
+            AssetSyncUiState::Ready,
+            AssetSyncUiState::Failed,
+        ] {
+            state.assets_status = status;
+            build_frame(&mut state, 1120.0, 700.0, &mut draw);
+            assert!(!draw.commands.is_empty());
+        }
+
+        state.assets_status = AssetSyncUiState::NotDownloaded;
+        state.focused = Some(ControlId::HomeDownloadAssets);
+        assert_eq!(state.activate_focused(), UiAction::DownloadGameAssets);
+        assert!(matches!(
+            state.assets_status,
+            AssetSyncUiState::Downloading { percent: 0, .. }
+        ));
     }
 }

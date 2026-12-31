@@ -172,6 +172,21 @@ pub enum ModKit {
     Full,
 }
 
+/// Live state of the local Minecraft 1.8.9 Mojang asset cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssetSyncUiState {
+    #[default]
+    Checking,
+    NotDownloaded,
+    Downloading {
+        percent: u8,
+        completed_files: u64,
+        total_files: u64,
+    },
+    Ready,
+    Failed,
+}
+
 /// Stable identifier for interactive controls (mouse hit-testing & keyboard focus).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ControlId {
@@ -184,6 +199,7 @@ pub enum ControlId {
     OnboardingSkip,
     OnboardingKit(ModKit),
     HomePlay,
+    HomeDownloadAssets,
     HomeJoinServer(usize),
     ModSearchBox,
     ModFilter(usize),
@@ -223,4 +239,5 @@ pub enum UiAction {
     BeginMicrosoftLogin,
     RequestPlay,
     RequestJoinServer(String),
+    DownloadGameAssets,
 }
