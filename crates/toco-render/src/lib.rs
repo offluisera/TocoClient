@@ -1,10 +1,13 @@
 //! Native `wgpu` rendering backend for Toco Client: 2D SDF UI, `cosmic-text` atlas, mascot sprites,
-//! and future Minecraft 1.8.9 world/entity passes.
+//! and 3D voxel chunk rendering with smooth AO and bleeding-free `Texture2DArray` mipmaps.
 
+pub mod camera;
 pub mod primitives;
 pub mod renderer;
 pub mod text_atlas;
+pub mod world_pass;
 
+pub use camera::FreeCamera;
 pub use primitives::{
     Color, FontRole, FontWeight, MascotPose, Rect, SpriteId, TextAlign, UiCommand, UiDrawList,
 };

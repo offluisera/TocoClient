@@ -5,11 +5,17 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use thiserror::Error;
-use toco_assets::{AssetError, DecodedImage, all_mascot_poses, decode_brand_icon, decode_mascot};
+use toco_assets::{
+    AssetError, BlockTextureArray, DecodedImage, all_mascot_poses, decode_brand_icon,
+    decode_mascot, load_block_texture_array,
+};
+use toco_world::{ChunkSection, mesh_section};
 use winit::window::Window;
 
+use crate::camera::FreeCamera;
 use crate::primitives::{SpriteId, UiCommand, UiDrawList};
 use crate::text_atlas::TextAtlas;
+use crate::world_pass::WorldPass;
 
 /// Errors emitted while initializing or presenting a `wgpu` frame.
 #[derive(Debug, Error)]
@@ -84,6 +90,7 @@ pub struct UiRenderer {
     rect_capacity: usize,
     sprite_instance_buf: wgpu::Buffer,
     sprite_capacity: usize,
+    world_pass: WorldPass,
 }
 
 impl UiRenderer {
@@ -316,6 +323,18 @@ impl UiRenderer {
             sprite_capacity,
         );
 
+        let phase1_mesh = mesh_section(&ChunkSection::build_phase1_test_chunk());
+        let block_textures = load_block_texture_array(None);
+        let world_pass = WorldPass::new(
+            &device,
+            &queue,
+            format,
+            config.width,
+            config.height,
+            &phase1_mesh,
+            &block_textures,
+        );
+
         Ok(Self {
             surface,
             device,
@@ -331,10 +350,11 @@ impl UiRenderer {
             rect_capacity,
             sprite_instance_buf,
             sprite_capacity,
+            world_pass,
         })
     }
 
-    /// Reconfigures the swapchain safely on window resize or scale changes.
+    /// Reconfigures the swapchain and depth buffer safely on window resize, minimize, or monitor change.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -342,6 +362,23 @@ impl UiRenderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.world_pass.resize(&self.device, width, height);
+    }
+
+    /// Reloads the GPU `Texture2DArray` block textures (e.g. from verified 1.8.9 `client.jar`).
+    pub fn reload_world_textures(&mut self, textures: &BlockTextureArray) {
+        self.world_pass
+            .reload_textures(&self.device, &self.queue, textures);
+    }
+
+    /// Number of visible culled faces in the uploaded test chunk mesh.
+    pub fn world_face_count(&self) -> usize {
+        self.world_pass.face_count()
+    }
+
+    /// Whether the active block texture array was loaded from `client.jar`.
+    pub fn world_loaded_from_jar(&self) -> bool {
+        self.world_pass.loaded_from_jar()
     }
 
     /// Updates VSync preference without recreating GPU pipelines.
@@ -357,7 +394,7 @@ impl UiRenderer {
         }
     }
 
-    /// Renders a [`UiDrawList`] in exact painter's order to the active window surface.
+    /// Renders a [`UiDrawList`] alone (2D UI screens).
     pub fn render(
         &mut self,
         draw_list: &UiDrawList,
@@ -365,6 +402,21 @@ impl UiRenderer {
         logical_height: f32,
         scale_factor: f32,
     ) -> Result<(), RenderError> {
+        self.render_with_world(draw_list, logical_width, logical_height, scale_factor, None)
+    }
+
+    /// Renders an optional 3D world pass followed by the 2D [`UiDrawList`] overlay in painter's order.
+    pub fn render_with_world(
+        &mut self,
+        draw_list: &UiDrawList,
+        logical_width: f32,
+        logical_height: f32,
+        scale_factor: f32,
+        world_camera: Option<&FreeCamera>,
+    ) -> Result<(), RenderError> {
+        if self.config.width == 0 || self.config.height == 0 {
+            return Ok(());
+        }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -494,6 +546,20 @@ impl UiRenderer {
                 label: Some("toco-ui-encoder"),
             });
 
+        let ui_load_op = if let Some(camera) = world_camera {
+            let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
+            self.world_pass
+                .record(&mut encoder, &self.queue, &view, camera, aspect);
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: 0.004,
+                g: 0.005,
+                b: 0.008,
+                a: 1.0,
+            })
+        };
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("toco-ui-pass"),
@@ -502,12 +568,7 @@ impl UiRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.004,
-                            g: 0.005,
-                            b: 0.008,
-                            a: 1.0,
-                        }),
+                        load: ui_load_op,
                         store: wgpu::StoreOp::Store,
                     },
                 })],

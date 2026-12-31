@@ -25,6 +25,7 @@ pub struct TocoAppState {
     pub recent_servers: Vec<ServerShortcut>,
     pub selected_kit: ModKit,
     pub status_banner: Option<String>,
+    pub preview_stats: String,
     pub pointer_x: f32,
     pub pointer_y: f32,
     pub hovered: Option<ControlId>,
@@ -106,6 +107,7 @@ impl TocoAppState {
             ],
             selected_kit: ModKit::Pvp,
             status_banner: None,
+            preview_stats: String::new(),
             pointer_x: -1.0,
             pointer_y: -1.0,
             hovered: None,
@@ -381,6 +383,14 @@ impl TocoAppState {
                 } else {
                     UiAction::None
                 }
+            }
+            ControlId::HomeOpenChunkPreview => {
+                self.screen = Screen::ChunkPreview;
+                UiAction::None
+            }
+            ControlId::ChunkPreviewBack => {
+                self.screen = Screen::Home;
+                UiAction::None
             }
             ControlId::HomeJoinServer(idx) => {
                 if !self.account.can_play() {

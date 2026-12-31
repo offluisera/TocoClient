@@ -29,6 +29,11 @@ pub fn build_frame(state: &mut TocoAppState, width: f32, height: f32, draw: &mut
     state.hit_regions.clear();
 
     let viewport = Rect::new(0.0, 0.0, width.max(320.0), height.max(320.0));
+    if state.screen == Screen::ChunkPreview {
+        build_chunk_preview_hud(state, viewport, draw);
+        return;
+    }
+
     draw.push_rect(viewport, 0.0, BG);
 
     match state.screen {
@@ -37,7 +42,86 @@ pub fn build_frame(state: &mut TocoAppState, width: f32, height: f32, draw: &mut
         Screen::Home | Screen::Mods | Screen::Profiles | Screen::Settings => {
             build_shell(state, viewport, draw);
         }
+        Screen::ChunkPreview => {}
     }
+}
+
+fn build_chunk_preview_hud(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDrawList) {
+    let locale = state.locale;
+    let hud_w = (viewport.w - 220.0).clamp(320.0, 560.0);
+    let hud_rect = Rect::new(16.0, 16.0, hud_w, 84.0);
+    draw.push_bordered_rect(hud_rect, RADIUS_CARD, BG.with_alpha(0.76), 1.0, BORDER);
+
+    draw.push_text(
+        Rect::new(
+            hud_rect.x + 14.0,
+            hud_rect.y + 10.0,
+            hud_rect.w - 28.0,
+            22.0,
+        ),
+        t(locale, TextKey::ChunkPreviewTitle),
+        14.0,
+        TEXT,
+        FontRole::Heading,
+        FontWeight::SemiBold,
+        TextAlign::Left,
+    );
+    let stats = if state.preview_stats.is_empty() {
+        "16x16x16 · Smooth AO · Texture2DArray Mipmaps".to_string()
+    } else {
+        state.preview_stats.clone()
+    };
+    draw.push_text(
+        Rect::new(
+            hud_rect.x + 14.0,
+            hud_rect.y + 34.0,
+            hud_rect.w - 28.0,
+            20.0,
+        ),
+        stats,
+        12.0,
+        ACCENT,
+        FontRole::Mono,
+        FontWeight::Medium,
+        TextAlign::Left,
+    );
+    draw.push_text(
+        Rect::new(
+            hud_rect.x + 14.0,
+            hud_rect.y + 56.0,
+            hud_rect.w - 28.0,
+            20.0,
+        ),
+        t(locale, TextKey::ChunkPreviewControls),
+        11.0,
+        TEXT_MUTED,
+        FontRole::Ui,
+        FontWeight::Regular,
+        TextAlign::Left,
+    );
+
+    draw_secondary_button(
+        state,
+        draw,
+        ControlId::ChunkPreviewBack,
+        Rect::new(viewport.w - 144.0, 16.0, 128.0, 36.0),
+        t(locale, TextKey::ChunkPreviewBackBtn),
+        Some(PRIMARY),
+    );
+
+    // Subtle crisp center crosshair
+    let cx = (viewport.w * 0.5).round();
+    let cy = (viewport.h * 0.5).round();
+    draw.push_rect(
+        Rect::new(cx - 7.0, cy - 1.0, 14.0, 2.0),
+        0.0,
+        TEXT.with_alpha(0.85),
+    );
+    draw.push_rect(
+        Rect::new(cx - 1.0, cy - 7.0, 2.0, 14.0),
+        0.0,
+        TEXT.with_alpha(0.85),
+    );
 }
 
 fn register_hit(state: &mut TocoAppState, id: ControlId, rect: Rect) {
@@ -655,7 +739,9 @@ fn build_shell(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDrawList) 
         Screen::Mods => t(locale, TextKey::NavMods),
         Screen::Profiles => t(locale, TextKey::NavProfiles),
         Screen::Settings => t(locale, TextKey::NavSettings),
-        Screen::Login | Screen::Onboarding { .. } => t(locale, TextKey::AppTitle),
+        Screen::Login | Screen::Onboarding { .. } | Screen::ChunkPreview => {
+            t(locale, TextKey::AppTitle)
+        }
     };
     draw.push_text(
         Rect::new(sidebar_w + SPACE_XL, 16.0, 260.0, 26.0),
@@ -721,7 +807,7 @@ fn build_shell(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDrawList) 
         Screen::Mods => build_mods_content(state, content, draw),
         Screen::Profiles => build_profiles_content(state, content, draw),
         Screen::Settings => build_settings_content(state, content, draw),
-        Screen::Login | Screen::Onboarding { .. } => {}
+        Screen::Login | Screen::Onboarding { .. } | Screen::ChunkPreview => {}
     }
 }
 
@@ -866,13 +952,19 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         TextAlign::Left,
     );
 
-    // Single 56px orange CTA button (per briefing 4.2)
+    // Single 56px orange CTA button (per briefing 4.2) + secondary 3D chunk preview trigger
     let play_label = if state.account.can_play() {
         t(locale, TextKey::HomePlayCta)
     } else {
         t(locale, TextKey::HomePlayLockedCta)
     };
-    let play_w = 276.0_f32.min(text_w);
+    let preview_w = 166.0;
+    let can_fit_preview = text_w >= 410.0;
+    let play_w = if can_fit_preview {
+        (text_w - preview_w - SPACE_MD).min(264.0)
+    } else {
+        264.0_f32.min(text_w)
+    };
     draw_primary_button(
         state,
         draw,
@@ -881,6 +973,16 @@ fn build_home_content(state: &mut TocoAppState, content: Rect, draw: &mut UiDraw
         play_label,
         17.0,
     );
+    if can_fit_preview {
+        draw_secondary_button(
+            state,
+            draw,
+            ControlId::HomeOpenChunkPreview,
+            Rect::new(tx + play_w + SPACE_MD, hero.y + 114.0, preview_w, 40.0),
+            t(locale, TextKey::HomeChunkPreviewBtn),
+            Some(ACCENT),
+        );
+    }
 
     // Profile & mods summary right below CTA
     let summary = format!(

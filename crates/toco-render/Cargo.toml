@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 bytemuck.workspace = true
 cosmic-text.workspace = true
+glam.workspace = true
 thiserror.workspace = true
 toco-assets.workspace = true
 toco-world.workspace = true

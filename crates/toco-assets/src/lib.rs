@@ -3,6 +3,7 @@
 //!
 //! Minecraft files are NEVER stored in this repository, tests, or installer.
 
+pub mod atlas;
 pub mod downloader;
 pub mod integrity;
 pub mod jar;
@@ -10,6 +11,7 @@ pub mod manifest;
 
 use thiserror::Error;
 
+pub use atlas::{BLOCK_TEXTURE_PATHS, BlockTextureArray, load_block_texture_array};
 pub use downloader::{
     DownloadConfig, DownloadProgress, DownloadStage, InstalledAssets, check_local_1_8_9_integrity,
     ensure_1_8_9_assets,

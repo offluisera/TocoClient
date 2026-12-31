@@ -12,6 +12,7 @@ pub enum Screen {
     Mods,
     Profiles,
     Settings,
+    ChunkPreview,
 }
 
 /// Login banner status mapped from `toco-account`.
@@ -200,6 +201,8 @@ pub enum ControlId {
     OnboardingKit(ModKit),
     HomePlay,
     HomeDownloadAssets,
+    HomeOpenChunkPreview,
+    ChunkPreviewBack,
     HomeJoinServer(usize),
     ModSearchBox,
     ModFilter(usize),

@@ -146,6 +146,10 @@ pub enum TextKey {
     HomeAssetsDownloading,
     HomeAssetsReady,
     HomeAssetsFailed,
+    HomeChunkPreviewBtn,
+    ChunkPreviewTitle,
+    ChunkPreviewControls,
+    ChunkPreviewBackBtn,
 }
 
 /// Resolves a [`TextKey`] into localized text for the active [`Locale`].
@@ -436,6 +440,18 @@ pub const fn t(locale: Locale, key: TextKey) -> &'static str {
         (Locale::EnUs, TextKey::HomeAssetsFailed) => {
             "Download failed. Check your internet and try again."
         }
+        (Locale::PtBr, TextKey::HomeChunkPreviewBtn) => "Preview 3D (Chunk)",
+        (Locale::EnUs, TextKey::HomeChunkPreviewBtn) => "3D Chunk Preview",
+        (Locale::PtBr, TextKey::ChunkPreviewTitle) => "Toco 3D · Chunk de teste 16×16×16",
+        (Locale::EnUs, TextKey::ChunkPreviewTitle) => "Toco 3D · 16×16×16 Test Chunk",
+        (Locale::PtBr, TextKey::ChunkPreviewControls) => {
+            "WASD mover · Espaço/Shift altura · Arrastar mouse girar · Esc voltar"
+        }
+        (Locale::EnUs, TextKey::ChunkPreviewControls) => {
+            "WASD move · Space/Shift up/down · Drag mouse look · Esc back"
+        }
+        (Locale::PtBr, TextKey::ChunkPreviewBackBtn) => "Voltar (Esc)",
+        (Locale::EnUs, TextKey::ChunkPreviewBackBtn) => "Back (Esc)",
     }
 }
 

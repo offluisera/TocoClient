@@ -2,8 +2,14 @@
 //!
 //! Strictly headless: depends only on `toco-protocol` (never on GPU, windowing, or network/asset downloads).
 
+pub mod chunk;
+
 use thiserror::Error;
 use toco_protocol::PROTOCOL_VERSION_1_8_9;
+
+pub use chunk::{
+    BlockFaceTexture, BlockKind, ChunkMesh, ChunkSection, ChunkVertex, FaceDir, mesh_section,
+};
 
 /// Side length of a cubic chunk section in blocks.
 pub const SECTION_SIZE: usize = 16;

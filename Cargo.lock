@@ -720,6 +720,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+
+[[package]]
 name = "glow"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2804,6 +2810,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cosmic-text",
+ "glam",
  "thiserror 2.0.27",
  "toco-assets",
  "toco-world",
@@ -2848,6 +2855,7 @@ dependencies = [
 name = "toco-world"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "thiserror 2.0.27",
  "toco-protocol",
 ]

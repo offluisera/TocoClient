@@ -80,6 +80,7 @@ mod tests {
             Screen::Mods,
             Screen::Profiles,
             Screen::Settings,
+            Screen::ChunkPreview,
         ];
 
         for locale in [Locale::PtBr, Locale::EnUs] {
