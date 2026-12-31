@@ -68,6 +68,23 @@ impl FreeCamera {
         self.pitch = (self.pitch + delta_pitch).clamp(-MAX_PITCH, MAX_PITCH);
     }
 
+    /// Synchronizes camera position and orientation from Minecraft 1.8.9 eye coordinates & degrees.
+    /// (`mc_yaw = 0` faces `+Z` south; `mc_yaw = 90` faces `-X` west; positive `mc_pitch` looks down.)
+    pub fn set_from_minecraft_pose(
+        &mut self,
+        eye_x: f64,
+        eye_y: f64,
+        eye_z: f64,
+        mc_yaw_deg: f32,
+        mc_pitch_deg: f32,
+    ) {
+        self.position = Vec3::new(eye_x as f32, eye_y as f32, eye_z as f32);
+        self.yaw = (mc_yaw_deg + 180.0)
+            .to_radians()
+            .rem_euclid(std::f32::consts::TAU);
+        self.pitch = (-mc_pitch_deg).clamp(-88.8, 88.8).to_radians();
+    }
+
     /// Computes combined `Projection * View` matrix for `wgpu` (`0..1` NDC depth, Y-up).
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let view = glam::camera::rh::view::look_to_mat4(self.position, self.forward(), Vec3::Y);

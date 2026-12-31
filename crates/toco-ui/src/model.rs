@@ -13,6 +13,7 @@ pub enum Screen {
     Profiles,
     Settings,
     ChunkPreview,
+    InWorld,
 }
 
 /// Login banner status mapped from `toco-account`.
@@ -55,6 +56,10 @@ pub enum AuthFailReason {
     ChildAccountNoFamily,
     Offline,
     AppApprovalPending,
+    ClientIdNotConfigured,
+    Cancelled,
+    TimedOut,
+    ServiceError,
 }
 
 /// Mod categories displayed in the filter strip.
@@ -243,5 +248,6 @@ pub enum UiAction {
     BeginMicrosoftLogin,
     RequestPlay,
     RequestJoinServer(String),
+    DisconnectServer,
     DownloadGameAssets,
 }

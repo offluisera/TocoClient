@@ -81,6 +81,7 @@ mod tests {
             Screen::Profiles,
             Screen::Settings,
             Screen::ChunkPreview,
+            Screen::InWorld,
         ];
 
         for locale in [Locale::PtBr, Locale::EnUs] {

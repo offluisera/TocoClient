@@ -150,6 +150,13 @@ pub enum TextKey {
     ChunkPreviewTitle,
     ChunkPreviewControls,
     ChunkPreviewBackBtn,
+    InWorldTitle,
+    InWorldControls,
+    InWorldDisconnectBtn,
+    LoginErrClientIdMissing,
+    LoginErrCancelled,
+    LoginErrTimedOut,
+    LoginErrService,
 }
 
 /// Resolves a [`TextKey`] into localized text for the active [`Locale`].
@@ -452,6 +459,36 @@ pub const fn t(locale: Locale, key: TextKey) -> &'static str {
         }
         (Locale::PtBr, TextKey::ChunkPreviewBackBtn) => "Voltar (Esc)",
         (Locale::EnUs, TextKey::ChunkPreviewBackBtn) => "Back (Esc)",
+        (Locale::PtBr, TextKey::InWorldTitle) => "Toco Client · Em servidor 1.8.9 (20 TPS)",
+        (Locale::EnUs, TextKey::InWorldTitle) => "Toco Client · Connected 1.8.9 (20 TPS)",
+        (Locale::PtBr, TextKey::InWorldControls) => {
+            "WASD andar · Espaço pular · Shift agachar · Ctrl correr · Esc sair"
+        }
+        (Locale::EnUs, TextKey::InWorldControls) => {
+            "WASD move · Space jump · Shift sneak · Ctrl sprint · Esc disconnect"
+        }
+        (Locale::PtBr, TextKey::InWorldDisconnectBtn) => "Sair do servidor",
+        (Locale::EnUs, TextKey::InWorldDisconnectBtn) => "Disconnect",
+        (Locale::PtBr, TextKey::LoginErrClientIdMissing) => {
+            "Defina TOCO_MSA_CLIENT_ID (Azure App) para ativar o login Microsoft."
+        }
+        (Locale::EnUs, TextKey::LoginErrClientIdMissing) => {
+            "Set TOCO_MSA_CLIENT_ID (Azure App) to enable Microsoft sign-in."
+        }
+        (Locale::PtBr, TextKey::LoginErrCancelled) => "Login cancelado no navegador.",
+        (Locale::EnUs, TextKey::LoginErrCancelled) => "Sign-in was cancelled in the browser.",
+        (Locale::PtBr, TextKey::LoginErrTimedOut) => {
+            "Tempo esgotado aguardando o navegador. Tente entrar novamente."
+        }
+        (Locale::EnUs, TextKey::LoginErrTimedOut) => {
+            "Timed out waiting for the browser. Please try again."
+        }
+        (Locale::PtBr, TextKey::LoginErrService) => {
+            "Erro temporário no serviço da Microsoft/Xbox. Tente de novo."
+        }
+        (Locale::EnUs, TextKey::LoginErrService) => {
+            "Temporary Microsoft/Xbox service error. Please try again."
+        }
     }
 }
 

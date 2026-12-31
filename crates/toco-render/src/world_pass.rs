@@ -1,8 +1,10 @@
 //! 3D chunk render pass with `Depth32Float`, `Texture2DArray` mipmaps, and 16-byte `ChunkVertex`.
 
+use std::collections::HashMap;
+
 use bytemuck::{Pod, Zeroable};
 use toco_assets::BlockTextureArray;
-use toco_world::{ChunkMesh, ChunkVertex};
+use toco_world::{ChunkMesh, ChunkVertex, SectionPos};
 
 use crate::camera::FreeCamera;
 
@@ -13,7 +15,14 @@ struct CameraUniform {
     camera_pos: [f32; 4],
 }
 
-/// GPU resources for rendering voxel chunks in 3D with smooth AO and bleeding-free mipmaps.
+struct GpuSectionMesh {
+    vertex_buf: wgpu::Buffer,
+    index_buf: wgpu::Buffer,
+    index_count: u32,
+    face_count: usize,
+}
+
+/// GPU resources for rendering single or multi-chunk voxel worlds with smooth AO and mipmaps.
 pub struct WorldPass {
     pipeline: wgpu::RenderPipeline,
     camera_buf: wgpu::Buffer,
@@ -22,10 +31,8 @@ pub struct WorldPass {
     texture_sampler: wgpu::Sampler,
     texture_bg: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
-    vertex_buf: wgpu::Buffer,
-    index_buf: wgpu::Buffer,
-    index_count: u32,
-    face_count: usize,
+    sections: HashMap<SectionPos, GpuSectionMesh>,
+    total_face_count: usize,
     loaded_from_jar: bool,
 }
 
@@ -36,7 +43,7 @@ impl WorldPass {
         surface_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-        mesh: &ChunkMesh,
+        preview_mesh: &ChunkMesh,
         textures: &BlockTextureArray,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -161,9 +168,7 @@ impl WorldPass {
         });
 
         let depth_view = create_depth_view(device, width, height);
-        let (vertex_buf, index_buf, index_count) = upload_chunk_mesh(device, queue, mesh);
-
-        Self {
+        let mut pass = Self {
             pipeline,
             camera_buf,
             camera_bg,
@@ -171,16 +176,58 @@ impl WorldPass {
             texture_sampler,
             texture_bg,
             depth_view,
-            vertex_buf,
-            index_buf,
-            index_count,
-            face_count: mesh.face_count,
+            sections: HashMap::new(),
+            total_face_count: 0,
             loaded_from_jar: textures.loaded_from_jar,
-        }
+        };
+        pass.upload_section(
+            device,
+            queue,
+            SectionPos {
+                chunk_x: 0,
+                section_y: 0,
+                chunk_z: 0,
+            },
+            preview_mesh,
+        );
+        pass
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.depth_view = create_depth_view(device, width, height);
+    }
+
+    /// Removes all uploaded chunk section buffers (e.g. when entering or leaving a server).
+    pub fn clear_sections(&mut self) {
+        self.sections.clear();
+        self.total_face_count = 0;
+    }
+
+    /// Uploads or replaces one 16x16x16 chunk section mesh on the GPU (empty meshes unload it).
+    pub fn upload_section(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pos: SectionPos,
+        mesh: &ChunkMesh,
+    ) {
+        if let Some(prev) = self.sections.remove(&pos) {
+            self.total_face_count = self.total_face_count.saturating_sub(prev.face_count);
+        }
+        if mesh.indices.is_empty() {
+            return;
+        }
+        let (vertex_buf, index_buf, index_count) = upload_chunk_mesh(device, queue, mesh);
+        self.total_face_count += mesh.face_count;
+        self.sections.insert(
+            pos,
+            GpuSectionMesh {
+                vertex_buf,
+                index_buf,
+                index_count,
+                face_count: mesh.face_count,
+            },
+        );
     }
 
     /// Replaces the GPU `Texture2DArray` (for example after `client.jar` finishes downloading).
@@ -201,7 +248,11 @@ impl WorldPass {
     }
 
     pub fn face_count(&self) -> usize {
-        self.face_count
+        self.total_face_count
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
     }
 
     pub fn loaded_from_jar(&self) -> bool {
@@ -251,13 +302,27 @@ impl WorldPass {
             multiview_mask: None,
         });
 
-        if self.index_count > 0 {
+        if !self.sections.is_empty() {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bg, &[]);
             pass.set_bind_group(1, &self.texture_bg, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.index_count, 0, 0..1);
+
+            const MAX_RENDER_DIST_SQ: f32 = 192.0 * 192.0;
+            for (pos, gpu_mesh) in &self.sections {
+                if gpu_mesh.index_count == 0 {
+                    continue;
+                }
+                let center_x = (pos.chunk_x * 16 + 8) as f32;
+                let center_z = (pos.chunk_z * 16 + 8) as f32;
+                let dx = center_x - camera.position.x;
+                let dz = center_z - camera.position.z;
+                if dx * dx + dz * dz > MAX_RENDER_DIST_SQ {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, gpu_mesh.vertex_buf.slice(..));
+                pass.set_index_buffer(gpu_mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+            }
         }
     }
 }

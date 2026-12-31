@@ -12,7 +12,10 @@ use toco_protocol::{PROTOCOL_VERSION_1_8_9, ProtocolError};
 
 pub use crypto::{Aes128Cfb8Pair, encrypt_rsa_pkcs1v15, mojang_server_hash};
 pub use framing::MinecraftStream;
-pub use session::{PlayPosition, PlaySession, SessionEvent, SessionInfo};
+pub use session::{
+    MOJANG_SESSION_JOIN_URL, OnlineCredentials, PlayPosition, PlaySession, SessionEvent,
+    SessionInfo,
+};
 pub use srv::resolve_server_endpoint;
 pub use status::{ServerPingReport, ping_server};
 
@@ -55,11 +58,14 @@ pub enum NetError {
     /// Server closed login/play with a disconnect reason.
     #[error("disconnected by server: {0}")]
     ServerDisconnected(String),
-    /// Online-mode server requested Mojang encryption/session auth (wired in Phase 3).
+    /// Online-mode server requested Mojang encryption/session auth without credentials.
     #[error(
         "server requires verified Microsoft/Mojang online authentication (server_id='{server_id}')"
     )]
     OnlineAuthRequired { server_id: String },
+    /// Mojang sessionserver join failed (invalid session or service unreachable).
+    #[error("Mojang session authentication failed: {0}")]
+    SessionJoinFailed(String),
 }
 
 /// Target server endpoint parsed from user input (`host` or `host:port`).

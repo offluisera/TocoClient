@@ -29,7 +29,7 @@ pub fn build_frame(state: &mut TocoAppState, width: f32, height: f32, draw: &mut
     state.hit_regions.clear();
 
     let viewport = Rect::new(0.0, 0.0, width.max(320.0), height.max(320.0));
-    if state.screen == Screen::ChunkPreview {
+    if matches!(state.screen, Screen::ChunkPreview | Screen::InWorld) {
         build_chunk_preview_hud(state, viewport, draw);
         return;
     }
@@ -42,13 +42,14 @@ pub fn build_frame(state: &mut TocoAppState, width: f32, height: f32, draw: &mut
         Screen::Home | Screen::Mods | Screen::Profiles | Screen::Settings => {
             build_shell(state, viewport, draw);
         }
-        Screen::ChunkPreview => {}
+        Screen::ChunkPreview | Screen::InWorld => {}
     }
 }
 
 fn build_chunk_preview_hud(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDrawList) {
     let locale = state.locale;
-    let hud_w = (viewport.w - 220.0).clamp(320.0, 560.0);
+    let in_world = state.screen == Screen::InWorld;
+    let hud_w = (viewport.w - 220.0).clamp(320.0, 620.0);
     let hud_rect = Rect::new(16.0, 16.0, hud_w, 84.0);
     draw.push_bordered_rect(hud_rect, RADIUS_CARD, BG.with_alpha(0.76), 1.0, BORDER);
 
@@ -59,7 +60,14 @@ fn build_chunk_preview_hud(state: &mut TocoAppState, viewport: Rect, draw: &mut 
             hud_rect.w - 28.0,
             22.0,
         ),
-        t(locale, TextKey::ChunkPreviewTitle),
+        t(
+            locale,
+            if in_world {
+                TextKey::InWorldTitle
+            } else {
+                TextKey::ChunkPreviewTitle
+            },
+        ),
         14.0,
         TEXT,
         FontRole::Heading,
@@ -92,7 +100,14 @@ fn build_chunk_preview_hud(state: &mut TocoAppState, viewport: Rect, draw: &mut 
             hud_rect.w - 28.0,
             20.0,
         ),
-        t(locale, TextKey::ChunkPreviewControls),
+        t(
+            locale,
+            if in_world {
+                TextKey::InWorldControls
+            } else {
+                TextKey::ChunkPreviewControls
+            },
+        ),
         11.0,
         TEXT_MUTED,
         FontRole::Ui,
@@ -104,8 +119,15 @@ fn build_chunk_preview_hud(state: &mut TocoAppState, viewport: Rect, draw: &mut 
         state,
         draw,
         ControlId::ChunkPreviewBack,
-        Rect::new(viewport.w - 144.0, 16.0, 128.0, 36.0),
-        t(locale, TextKey::ChunkPreviewBackBtn),
+        Rect::new(viewport.w - 168.0, 16.0, 152.0, 36.0),
+        t(
+            locale,
+            if in_world {
+                TextKey::InWorldDisconnectBtn
+            } else {
+                TextKey::ChunkPreviewBackBtn
+            },
+        ),
         Some(PRIMARY),
     );
 
@@ -387,6 +409,12 @@ fn build_login_screen(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDra
                 AuthFailReason::ChildAccountNoFamily => t(locale, TextKey::LoginErrChildAccount),
                 AuthFailReason::Offline => t(locale, TextKey::LoginErrOffline),
                 AuthFailReason::AppApprovalPending => t(locale, TextKey::LoginErrApprovalPending),
+                AuthFailReason::ClientIdNotConfigured => {
+                    t(locale, TextKey::LoginErrClientIdMissing)
+                }
+                AuthFailReason::Cancelled => t(locale, TextKey::LoginErrCancelled),
+                AuthFailReason::TimedOut => t(locale, TextKey::LoginErrTimedOut),
+                AuthFailReason::ServiceError => t(locale, TextKey::LoginErrService),
             },
         ),
         _ => (TEXT_MUTED, t(locale, TextKey::LoginDemoNotice)),
@@ -739,7 +767,7 @@ fn build_shell(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDrawList) 
         Screen::Mods => t(locale, TextKey::NavMods),
         Screen::Profiles => t(locale, TextKey::NavProfiles),
         Screen::Settings => t(locale, TextKey::NavSettings),
-        Screen::Login | Screen::Onboarding { .. } | Screen::ChunkPreview => {
+        Screen::Login | Screen::Onboarding { .. } | Screen::ChunkPreview | Screen::InWorld => {
             t(locale, TextKey::AppTitle)
         }
     };
@@ -807,7 +835,7 @@ fn build_shell(state: &mut TocoAppState, viewport: Rect, draw: &mut UiDrawList) 
         Screen::Mods => build_mods_content(state, content, draw),
         Screen::Profiles => build_profiles_content(state, content, draw),
         Screen::Settings => build_settings_content(state, content, draw),
-        Screen::Login | Screen::Onboarding { .. } | Screen::ChunkPreview => {}
+        Screen::Login | Screen::Onboarding { .. } | Screen::ChunkPreview | Screen::InWorld => {}
     }
 }
 

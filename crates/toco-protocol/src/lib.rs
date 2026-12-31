@@ -20,8 +20,9 @@ pub use nbt::{
     encode_named_nbt,
 };
 pub use packets::{
-    ConnectionState, HandshakePacket, LoginClientbound, LoginServerbound, NextState,
-    PlayClientbound, PlayServerbound, ServerStatusInfo, StatusClientbound, StatusServerbound,
+    ChunkColumnData, ConnectionState, EntityActionKind, HandshakePacket, LoginClientbound,
+    LoginServerbound, MultiBlockRecord, NextState, PlayClientbound, PlayServerbound,
+    ServerStatusInfo, StatusClientbound, StatusServerbound, chunk_column_byte_len,
 };
 
 /// Official protocol version number for Minecraft Java 1.8.9.

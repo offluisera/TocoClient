@@ -19,6 +19,7 @@ toco-assets.workspace = true
 toco-audio.workspace = true
 toco-mods.workspace = true
 toco-net.workspace = true
+toco-protocol.workspace = true
 toco-render.workspace = true
 toco-sim.workspace = true
 toco-social.workspace = true

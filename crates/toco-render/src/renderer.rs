@@ -371,9 +371,46 @@ impl UiRenderer {
             .reload_textures(&self.device, &self.queue, textures);
     }
 
-    /// Number of visible culled faces in the uploaded test chunk mesh.
+    /// Uploads or replaces a single 16x16x16 world chunk section mesh on the GPU.
+    pub fn upload_world_section(
+        &mut self,
+        pos: toco_world::SectionPos,
+        mesh: &toco_world::ChunkMesh,
+    ) {
+        self.world_pass
+            .upload_section(&self.device, &self.queue, pos, mesh);
+    }
+
+    /// Clears all uploaded world chunk sections from the GPU.
+    pub fn clear_world_sections(&mut self) {
+        self.world_pass.clear_sections();
+    }
+
+    /// Restores the Phase 1 standalone 16x16x16 preview chunk mesh.
+    pub fn restore_preview_chunk(&mut self) {
+        self.world_pass.clear_sections();
+        let preview_chunk = toco_world::ChunkSection::build_phase1_test_chunk();
+        let preview_mesh = toco_world::mesh_section(&preview_chunk);
+        self.world_pass.upload_section(
+            &self.device,
+            &self.queue,
+            toco_world::SectionPos {
+                chunk_x: 0,
+                section_y: 0,
+                chunk_z: 0,
+            },
+            &preview_mesh,
+        );
+    }
+
+    /// Number of visible culled faces across all uploaded chunk sections.
     pub fn world_face_count(&self) -> usize {
         self.world_pass.face_count()
+    }
+
+    /// Number of active uploaded 16x16x16 world chunk sections.
+    pub fn world_section_count(&self) -> usize {
+        self.world_pass.section_count()
     }
 
     /// Whether the active block texture array was loaded from `client.jar`.

@@ -1,9 +1,9 @@
 //! Native Toco Client executable (`toco.exe`).
 //!
 //! Launches a single native `winit` + `wgpu` window hosting the integrated Toco interface
-//! (Login, Onboarding, Home, Mods, Profiles, Settings) and the Phase 1 3D chunk viewer
-//! without Java, Tauri, or an embedded browser.
-//! All network and disk operations run strictly on the dedicated background services runtime.
+//! (Login, Onboarding, Home, Mods, Profiles, Settings), the Phase 1 3D chunk viewer,
+//! and the Phase 3 online-mode 1.8.9 world renderer with a 20 TPS deterministic simulation loop.
+//! All network, auth, keyring, and disk operations run strictly on the dedicated background runtime.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,29 +11,44 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
-use toco_account::AuthState;
+use toco_account::{
+    ActiveSession, AuthError, AuthState, MicrosoftAuthConfig, MicrosoftAuthenticator,
+    OsKeyringVault, open_system_browser,
+};
 use toco_assets::{
     BlockTextureArray, DownloadConfig, TARGET_MINECRAFT_VERSION, check_local_1_8_9_integrity,
     decode_brand_icon, default_game_dir, ensure_1_8_9_assets, load_block_texture_array,
 };
 use toco_audio::AudioConfig;
 use toco_mods::default_mod_catalog;
-use toco_net::{DEFAULT_MINECRAFT_PORT, ping_server};
+use toco_net::{
+    DEFAULT_MINECRAFT_PORT, OnlineCredentials, PlaySession, SessionEvent, SessionInfo, ping_server,
+};
+use toco_protocol::PlayServerbound;
 use toco_render::{FreeCamera, RenderError, UiDrawList, UiRenderer};
-use toco_sim::TICKS_PER_SECOND;
+use toco_sim::{PlayerSim, TICK_DURATION_MS, TICKS_PER_SECOND, TickInput};
 use toco_social::{DISCORD_APP_NAME, MockProvider, MusicProvider};
 use toco_ui::theme::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
-use toco_ui::{AssetSyncUiState, FrameLimitMode, Screen, TocoAppState, UiAction, build_frame};
+use toco_ui::{
+    AccountUiState, AssetSyncUiState, AuthFailReason, FrameLimitMode, Screen, TocoAppState,
+    UiAction, build_frame,
+};
 use toco_update::SemVer;
-use toco_world::target_protocol;
+use toco_world::{BlockState, WorldMap, target_protocol};
+use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
+
+/// Maximum simulation ticks processed in a single frame to avoid spiral of death (section 3.4).
+const MAX_TICKS_PER_FRAME: u32 = 10;
+/// Maximum dirty 16x16x16 chunk sections meshed and uploaded per frame (section 6.2).
+const MAX_SECTIONS_PER_FRAME: usize = 8;
 
 #[derive(Debug, Error)]
 enum AppError {
@@ -53,6 +68,25 @@ enum UserEvent {
         ping_ms: Option<u32>,
         players: Option<(i32, i32)>,
     },
+    AuthCompleted(Result<Box<ActiveSession>, AuthError>),
+    AuthRestored(Option<Box<ActiveSession>>),
+    NetConnected {
+        info: Box<SessionInfo>,
+        tx: mpsc::Sender<PlayServerbound>,
+    },
+    NetEvent(Box<SessionEvent>),
+    NetDisconnected(String),
+}
+
+struct LiveWorldState {
+    info: SessionInfo,
+    world: WorldMap,
+    player: PlayerSim,
+    tx: mpsc::Sender<PlayServerbound>,
+    tick_accumulator: Duration,
+    look_yaw: f32,
+    look_pitch: f32,
+    has_spawn_pos: bool,
 }
 
 struct TocoApplication {
@@ -62,6 +96,9 @@ struct TocoApplication {
     draw_list: UiDrawList,
     modifiers: ModifiersState,
     auth: AuthState,
+    active_session: Option<ActiveSession>,
+    live_world: Option<LiveWorldState>,
+    net_task: Option<tokio::task::JoinHandle<()>>,
     music: MockProvider,
     audio: AudioConfig,
     services_rt: tokio::runtime::Runtime,
@@ -88,6 +125,9 @@ impl TocoApplication {
             draw_list: UiDrawList::default(),
             modifiers: ModifiersState::empty(),
             auth: AuthState::SignedOut,
+            active_session: None,
+            live_world: None,
+            net_task: None,
             music: MockProvider,
             audio: AudioConfig::default(),
             services_rt,
@@ -157,6 +197,61 @@ impl TocoApplication {
         });
     }
 
+    fn start_vault_restore(&self) {
+        let proxy = self.event_proxy.clone();
+        self.services_rt.spawn(async move {
+            let cfg = MicrosoftAuthConfig::from_env();
+            if cfg.client_id.is_empty() {
+                return;
+            }
+            let Ok(auth) = MicrosoftAuthenticator::new(cfg) else {
+                return;
+            };
+            let vault = OsKeyringVault::new();
+            match auth.restore_from_vault(&vault).await {
+                Ok(Some(session)) => {
+                    let _ = proxy.send_event(UserEvent::AuthRestored(Some(Box::new(session))));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::info!(%err, "stored refresh token could not be silently renewed");
+                }
+            }
+        });
+    }
+
+    fn start_microsoft_login(&mut self) {
+        self.auth = AuthState::WaitingBrowser;
+        let proxy = self.event_proxy.clone();
+        self.services_rt.spawn(async move {
+            let cfg = MicrosoftAuthConfig::from_env();
+            let auth = match MicrosoftAuthenticator::new(cfg) {
+                Ok(a) => a,
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::AuthCompleted(Err(err)));
+                    return;
+                }
+            };
+            let pending = match auth.begin_browser_pkce().await {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::AuthCompleted(Err(err)));
+                    return;
+                }
+            };
+            if let Err(err) = open_system_browser(&pending.authorize_url) {
+                let _ = proxy.send_event(UserEvent::AuthCompleted(Err(err)));
+                return;
+            }
+            let vault = OsKeyringVault::new();
+            let result = auth
+                .finish_browser_pkce(pending, &vault, Duration::from_secs(180))
+                .await
+                .map(Box::new);
+            let _ = proxy.send_event(UserEvent::AuthCompleted(result));
+        });
+    }
+
     fn start_recent_server_pings(&self) {
         for (index, srv) in self.ui_state.recent_servers.iter().enumerate() {
             let address = srv.address.clone();
@@ -222,24 +317,119 @@ impl TocoApplication {
         });
     }
 
+    /// Starts a verified online-mode 1.8.9 connection on the dedicated background runtime.
+    fn connect_verified_server(&mut self, address: String) {
+        let creds = {
+            let Some(session) = &self.active_session else {
+                self.ui_state.screen = Screen::Login;
+                return;
+            };
+            if !session.account.owns_minecraft_java {
+                self.ui_state.screen = Screen::Login;
+                return;
+            }
+            OnlineCredentials::new(
+                session.account.username.clone(),
+                session.undashed_uuid(),
+                session.access_token().expose_secret().to_string(),
+            )
+        };
+        self.disconnect_server();
+        let proxy = self.event_proxy.clone();
+        self.ui_state.status_banner = Some(format!("Conectando a {address}..."));
+
+        let handle = self.services_rt.spawn(async move {
+            let mut play = match PlaySession::connect_online(
+                &address,
+                &creds,
+                Duration::from_secs(10),
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::NetDisconnected(err.to_string()));
+                    return;
+                }
+            };
+
+            let (tx, mut rx) = mpsc::channel::<PlayServerbound>(256);
+            let _ = proxy.send_event(UserEvent::NetConnected {
+                info: Box::new(play.info().clone()),
+                tx,
+            });
+
+            loop {
+                tokio::select! {
+                    maybe_out = rx.recv() => {
+                        let Some(pkt) = maybe_out else {
+                            break;
+                        };
+                        if let Err(err) = play.send_packet(&pkt).await {
+                            let _ = proxy.send_event(UserEvent::NetDisconnected(err.to_string()));
+                            break;
+                        }
+                    }
+                    incoming = play.poll_next(Duration::from_secs(30)) => {
+                        match incoming {
+                            Ok(SessionEvent::Disconnected(reason)) => {
+                                let _ = proxy.send_event(UserEvent::NetDisconnected(reason.to_plain_text()));
+                                break;
+                            }
+                            Ok(ev) => {
+                                if proxy.send_event(UserEvent::NetEvent(Box::new(ev))).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                let _ = proxy.send_event(UserEvent::NetDisconnected(err.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        self.net_task = Some(handle);
+    }
+
+    fn disconnect_server(&mut self) {
+        if let Some(handle) = self.net_task.take() {
+            handle.abort();
+        }
+        self.live_world = None;
+        self.held_keys.clear();
+        self.mouse_dragging = false;
+        self.last_drag_pos = None;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.restore_preview_chunk();
+        }
+        if self.ui_state.screen == Screen::InWorld {
+            self.ui_state.screen = Screen::Home;
+        }
+    }
+
     fn handle_action(&mut self, action: UiAction) {
         match action {
             UiAction::None => {}
             UiAction::BeginMicrosoftLogin => {
-                tracing::info!(
-                    can_play = self.auth.can_play(),
-                    "Microsoft OAuth login requested (awaiting Phase 3 Azure app approval)"
-                );
+                self.start_microsoft_login();
             }
             UiAction::RequestPlay => {
-                if self.auth.can_play() {
-                    tracing::info!("launching verified 1.8.9 session");
+                if self.auth.can_play()
+                    && let Some(first) = self.ui_state.recent_servers.first()
+                {
+                    let addr = first.address.clone();
+                    self.connect_verified_server(addr);
                 }
             }
             UiAction::RequestJoinServer(addr) => {
                 if self.auth.can_play() {
-                    tracing::info!(server = %addr, "joining server requested");
+                    self.connect_verified_server(addr);
                 }
+            }
+            UiAction::DisconnectServer => {
+                self.disconnect_server();
             }
             UiAction::DownloadGameAssets => {
                 self.start_assets_download();
@@ -250,13 +440,183 @@ impl TocoApplication {
             renderer.set_vsync(self.ui_state.settings.frame_limit == FrameLimitMode::Vsync);
         }
         if self.ui_state.screen == Screen::ChunkPreview
-            && self.ui_state.assets_status == AssetSyncUiState::Ready
-            && self
-                .renderer
-                .as_ref()
-                .is_some_and(|r| !r.world_loaded_from_jar())
+            && let Some(renderer) = &mut self.renderer
         {
-            self.spawn_jar_texture_load();
+            if renderer.world_section_count() == 0 {
+                renderer.restore_preview_chunk();
+            }
+            if self.ui_state.assets_status == AssetSyncUiState::Ready
+                && !renderer.world_loaded_from_jar()
+            {
+                self.spawn_jar_texture_load();
+            }
+        }
+    }
+
+    fn apply_net_event(&mut self, ev: SessionEvent) {
+        let Some(live) = &mut self.live_world else {
+            return;
+        };
+        let has_sky = live.info.dimension == 0;
+        match ev {
+            SessionEvent::PositionConfirmed(pos) => {
+                live.player
+                    .apply_server_teleport(pos.x, pos.y, pos.z, pos.yaw, pos.pitch);
+                live.look_yaw = pos.yaw;
+                live.look_pitch = pos.pitch;
+                live.has_spawn_pos = true;
+            }
+            SessionEvent::EntityVelocity {
+                entity_id,
+                vx,
+                vy,
+                vz,
+            } if entity_id == live.info.entity_id => {
+                live.player.apply_velocity(vx, vy, vz);
+            }
+            SessionEvent::ChunkData {
+                chunk_x,
+                chunk_z,
+                ground_up_continuous,
+                primary_bit_mask,
+                data,
+            } => {
+                let _ = live.world.apply_chunk_data(
+                    chunk_x,
+                    chunk_z,
+                    ground_up_continuous,
+                    primary_bit_mask,
+                    has_sky,
+                    &data,
+                );
+            }
+            SessionEvent::MapChunkBulk {
+                sky_light_sent,
+                columns,
+            } => {
+                let _ = live.world.apply_map_chunk_bulk(sky_light_sent, &columns);
+            }
+            SessionEvent::BlockChange {
+                location,
+                block_state,
+            } => {
+                live.world.set_block(
+                    location.x,
+                    location.y,
+                    location.z,
+                    BlockState(block_state as u16),
+                );
+            }
+            SessionEvent::MultiBlockChange {
+                chunk_x,
+                chunk_z,
+                records,
+            } => {
+                live.world
+                    .apply_multi_block_change(chunk_x, chunk_z, &records);
+            }
+            _ => {}
+        }
+    }
+
+    fn step_in_world_frame(&mut self) {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_frame_time)
+            .min(Duration::from_millis(250));
+        self.last_frame_time = now;
+
+        // Keyboard turn fallback when not dragging mouse
+        let turn_deg = 120.0 * dt.as_secs_f32();
+        if let Some(live) = &mut self.live_world {
+            if self.held_keys.contains(&KeyCode::ArrowLeft) {
+                live.look_yaw -= turn_deg;
+            }
+            if self.held_keys.contains(&KeyCode::ArrowRight) {
+                live.look_yaw += turn_deg;
+            }
+            if self.held_keys.contains(&KeyCode::ArrowUp) {
+                live.look_pitch = (live.look_pitch - turn_deg).clamp(-89.0, 89.0);
+            }
+            if self.held_keys.contains(&KeyCode::ArrowDown) {
+                live.look_pitch = (live.look_pitch + turn_deg).clamp(-89.0, 89.0);
+            }
+
+            // Section 3.4 fixed 20 TPS simulation accumulator (capped at 10 ticks/frame)
+            if live.has_spawn_pos {
+                live.tick_accumulator += dt;
+                let tick_step = Duration::from_millis(TICK_DURATION_MS);
+                let mut ticks_run = 0;
+
+                while live.tick_accumulator >= tick_step && ticks_run < MAX_TICKS_PER_FRAME {
+                    let input = TickInput {
+                        forward: self.held_keys.contains(&KeyCode::KeyW),
+                        backward: self.held_keys.contains(&KeyCode::KeyS),
+                        left: self.held_keys.contains(&KeyCode::KeyA),
+                        right: self.held_keys.contains(&KeyCode::KeyD),
+                        jump: self.held_keys.contains(&KeyCode::Space),
+                        sneak: self.held_keys.contains(&KeyCode::ShiftLeft)
+                            || self.held_keys.contains(&KeyCode::ShiftRight),
+                        sprint: self.held_keys.contains(&KeyCode::ControlLeft)
+                            || self.held_keys.contains(&KeyCode::ControlRight),
+                        yaw: live.look_yaw,
+                        pitch: live.look_pitch,
+                    };
+                    live.player.step_tick(&live.world, input);
+                    for pkt in live.player.build_tick_packets() {
+                        let _ = live.tx.try_send(pkt);
+                    }
+                    live.tick_accumulator -= tick_step;
+                    ticks_run += 1;
+                }
+                if ticks_run == MAX_TICKS_PER_FRAME {
+                    live.tick_accumulator = Duration::ZERO;
+                }
+
+                let alpha =
+                    live.tick_accumulator.as_secs_f64() / (TICK_DURATION_MS as f64 / 1000.0);
+                let eye = live.player.interpolated_eye_pos(alpha);
+                self.camera.set_from_minecraft_pose(
+                    eye[0],
+                    eye[1],
+                    eye[2],
+                    live.look_yaw,
+                    live.look_pitch,
+                );
+            }
+
+            // Bounded per-frame dirty chunk meshing & GPU upload (zero frame spikes)
+            if let Some(renderer) = &mut self.renderer {
+                let dirty = live.world.take_dirty_sections(MAX_SECTIONS_PER_FRAME);
+                for sec_pos in dirty {
+                    let mesh = live.world.mesh_section_world(sec_pos);
+                    renderer.upload_world_section(sec_pos, &mesh);
+                }
+            }
+        }
+
+        self.update_fps_counter(now);
+        if let (Some(renderer), Some(live)) = (&self.renderer, &self.live_world) {
+            self.ui_state.preview_stats = format!(
+                "{} FPS · {} chunks ({} sec) · {} faces · ({:.2}, {:.2}, {:.2})",
+                self.fps_display,
+                live.world.chunk_count(),
+                renderer.world_section_count(),
+                renderer.world_face_count(),
+                live.player.x,
+                live.player.y,
+                live.player.z
+            );
+        }
+    }
+
+    fn update_fps_counter(&mut self, now: Instant) {
+        self.fps_counter += 1;
+        if now.duration_since(self.fps_timer).as_secs_f32() >= 0.5 {
+            let secs = now.duration_since(self.fps_timer).as_secs_f32().max(0.001);
+            self.fps_display = (self.fps_counter as f32 / secs).round() as u32;
+            self.fps_counter = 0;
+            self.fps_timer = now;
         }
     }
 
@@ -309,13 +669,7 @@ impl TocoApplication {
             self.camera.rotate(0.0, -turn);
         }
 
-        self.fps_counter += 1;
-        if now.duration_since(self.fps_timer).as_secs_f32() >= 0.5 {
-            let secs = now.duration_since(self.fps_timer).as_secs_f32().max(0.001);
-            self.fps_display = (self.fps_counter as f32 / secs).round() as u32;
-            self.fps_counter = 0;
-            self.fps_timer = now;
-        }
+        self.update_fps_counter(now);
 
         if let Some(renderer) = &self.renderer {
             let tex_src = if renderer.world_loaded_from_jar() {
@@ -333,6 +687,23 @@ impl TocoApplication {
                 self.camera.position.z
             );
         }
+    }
+}
+
+fn map_auth_error(err: &AuthError) -> AuthFailReason {
+    match err {
+        AuthError::MissingEntitlement => AuthFailReason::MissingEntitlement,
+        AuthError::MissingXboxProfile => AuthFailReason::MissingXboxProfile,
+        AuthError::ChildAccountNoFamily => AuthFailReason::ChildAccountNoFamily,
+        AuthError::Offline => AuthFailReason::Offline,
+        AuthError::AppApprovalPending => AuthFailReason::AppApprovalPending,
+        AuthError::ClientIdNotConfigured => AuthFailReason::ClientIdNotConfigured,
+        AuthError::Cancelled => AuthFailReason::Cancelled,
+        AuthError::TimedOut => AuthFailReason::TimedOut,
+        AuthError::LocalCallbackFailed(_)
+        | AuthError::VaultFailed(_)
+        | AuthError::Crypto(_)
+        | AuthError::Protocol(_) => AuthFailReason::ServiceError,
     }
 }
 
@@ -391,6 +762,7 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.start_local_assets_check();
+        self.start_vault_restore();
         self.start_recent_server_pings();
     }
 
@@ -418,6 +790,68 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                     self.request_redraw();
                 }
             }
+            UserEvent::AuthCompleted(Ok(session)) | UserEvent::AuthRestored(Some(session)) => {
+                let acc = session.account.clone();
+                tracing::info!(username = %acc.username, "verified Microsoft/Minecraft account signed in");
+                self.ui_state.account = AccountUiState::SignedIn {
+                    username: acc.username.clone(),
+                    owns_minecraft_java: acc.owns_minecraft_java,
+                };
+                self.auth = AuthState::SignedIn(acc);
+                self.active_session = Some(*session);
+                if self.ui_state.screen == Screen::Login {
+                    self.ui_state.screen = Screen::Home;
+                }
+                self.request_redraw();
+            }
+            UserEvent::AuthRestored(None) => {}
+            UserEvent::AuthCompleted(Err(err)) => {
+                tracing::warn!(%err, "Microsoft sign-in did not complete");
+                let reason = map_auth_error(&err);
+                self.auth = AuthState::Failed(err);
+                self.ui_state.account = AccountUiState::Error(reason);
+                self.request_redraw();
+            }
+            UserEvent::NetConnected { info, tx } => {
+                tracing::info!(
+                    entity_id = info.entity_id,
+                    dimension = info.dimension,
+                    "connected to verified 1.8.9 server"
+                );
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.clear_world_sections();
+                    if self.ui_state.assets_status == AssetSyncUiState::Ready
+                        && !renderer.world_loaded_from_jar()
+                    {
+                        self.spawn_jar_texture_load();
+                    }
+                }
+                let entity_id = info.entity_id;
+                self.live_world = Some(LiveWorldState {
+                    info: *info,
+                    world: WorldMap::new(),
+                    player: PlayerSim::spawn(entity_id, 0.5, 64.0, 0.5, 0.0, 0.0),
+                    tx,
+                    tick_accumulator: Duration::ZERO,
+                    look_yaw: 0.0,
+                    look_pitch: 0.0,
+                    has_spawn_pos: false,
+                });
+                self.ui_state.status_banner = None;
+                self.ui_state.screen = Screen::InWorld;
+                self.last_frame_time = Instant::now();
+                self.request_redraw();
+            }
+            UserEvent::NetEvent(ev) => {
+                self.apply_net_event(*ev);
+                self.request_redraw();
+            }
+            UserEvent::NetDisconnected(reason) => {
+                tracing::info!(%reason, "disconnected from server");
+                self.disconnect_server();
+                self.ui_state.status_banner = Some(reason);
+                self.request_redraw();
+            }
         }
     }
 
@@ -427,8 +861,12 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        let in_3d = matches!(self.ui_state.screen, Screen::ChunkPreview | Screen::InWorld);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.disconnect_server();
+                event_loop.exit();
+            }
             WindowEvent::Focused(false) => {
                 self.held_keys.clear();
                 self.mouse_dragging = false;
@@ -459,11 +897,18 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                 let lx = (position.x / scale) as f32;
                 let ly = (position.y / scale) as f32;
 
-                if self.ui_state.screen == Screen::ChunkPreview && self.mouse_dragging {
+                if in_3d && self.mouse_dragging {
                     if let Some((px, py)) = self.last_drag_pos {
                         let dx = lx - px;
                         let dy = ly - py;
-                        self.camera.rotate(dx * 0.0055, -dy * 0.0055);
+                        if self.ui_state.screen == Screen::InWorld {
+                            if let Some(live) = &mut self.live_world {
+                                live.look_yaw += dx * 0.22;
+                                live.look_pitch = (live.look_pitch + dy * 0.22).clamp(-89.0, 89.0);
+                            }
+                        } else {
+                            self.camera.rotate(dx * 0.0055, -dy * 0.0055);
+                        }
                     }
                     self.last_drag_pos = Some((lx, ly));
                     self.request_redraw();
@@ -478,9 +923,7 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                 button,
                 ..
             } => {
-                if self.ui_state.screen == Screen::ChunkPreview
-                    && matches!(button, MouseButton::Left | MouseButton::Right)
-                {
+                if in_3d && matches!(button, MouseButton::Left | MouseButton::Right) {
                     match btn_state {
                         ElementState::Pressed => {
                             if button == MouseButton::Left && self.ui_state.hovered.is_some() {
@@ -528,29 +971,26 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                 if event.state == ElementState::Pressed {
                     let mut dirty = false;
                     match &event.logical_key {
-                        Key::Named(NamedKey::Tab)
-                            if self.ui_state.screen != Screen::ChunkPreview =>
-                        {
+                        Key::Named(NamedKey::Tab) if !in_3d => {
                             self.ui_state.focus_next(self.modifiers.shift_key());
                             dirty = true;
                         }
-                        Key::Named(NamedKey::Enter)
-                            if self.ui_state.screen != Screen::ChunkPreview =>
-                        {
+                        Key::Named(NamedKey::Enter) if !in_3d => {
                             let action = self.ui_state.activate_focused();
                             self.handle_action(action);
                             dirty = true;
                         }
-                        Key::Named(NamedKey::Space)
-                            if self.ui_state.screen != Screen::ChunkPreview
-                                && !self.ui_state.search_focused =>
-                        {
+                        Key::Named(NamedKey::Space) if !in_3d && !self.ui_state.search_focused => {
                             let action = self.ui_state.activate_focused();
                             self.handle_action(action);
                             dirty = true;
                         }
                         Key::Named(NamedKey::Escape) => {
-                            self.ui_state.on_escape();
+                            if self.ui_state.screen == Screen::InWorld {
+                                self.disconnect_server();
+                            } else {
+                                self.ui_state.on_escape();
+                            }
                             self.held_keys.clear();
                             self.mouse_dragging = false;
                             dirty = true;
@@ -568,15 +1008,16 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                             }
                         }
                     }
-                    if dirty || self.ui_state.screen == Screen::ChunkPreview {
+                    if dirty || in_3d {
                         self.request_redraw();
                     }
                 }
             }
             WindowEvent::RedrawRequested => {
-                let in_preview = self.ui_state.screen == Screen::ChunkPreview;
-                if in_preview {
-                    self.update_camera_and_stats();
+                match self.ui_state.screen {
+                    Screen::ChunkPreview => self.update_camera_and_stats(),
+                    Screen::InWorld => self.step_in_world_frame(),
+                    _ => {}
                 }
 
                 let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) else {
@@ -596,7 +1037,7 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                     logical_h,
                     &mut self.draw_list,
                 );
-                let camera_ref = in_preview.then_some(&self.camera);
+                let camera_ref = in_3d.then_some(&self.camera);
                 if let Err(err) = renderer.render_with_world(
                     &self.draw_list,
                     logical_w,
@@ -607,7 +1048,7 @@ impl ApplicationHandler<UserEvent> for TocoApplication {
                     tracing::warn!(%err, "frame render failed");
                 }
 
-                if in_preview {
+                if in_3d {
                     window.request_redraw();
                 }
             }

@@ -1,10 +1,23 @@
-//! Deterministic 20 TPS Minecraft 1.8.9 client simulation: player physics, entities, inventory, and combat.
+//! Deterministic 20 TPS Minecraft 1.8.9 client simulation: player physics, collisions,
+//! scenario comparator, and packet emission.
 //!
 //! Strictly headless: never depends on GPU, windowing, or networking.
 //! Mods receive only a read-only [`SimView`] and can never mutate physics, aim, clicks, or packets.
 
+pub mod physics;
+pub mod scenarios;
+
 use thiserror::Error;
 use toco_world::target_protocol;
+
+pub use physics::{
+    EYE_HEIGHT_SNEAKING, EYE_HEIGHT_STANDING, GRAVITY_PER_TICK, JUMP_VELOCITY, PlayerSim,
+    STEP_HEIGHT, TickInput, VELOCITY_EPSILON_1_8_9, VERTICAL_DRAG,
+};
+pub use scenarios::{
+    ComparisonReport, MAX_ALLOWED_ERROR_BLOCKS, PhysicsTraceFile, STANDARD_SCENARIO_TICKS,
+    ScenarioBlock, TickSample, VelocityImpulse, build_all_standard_scenarios,
+};
 
 /// Fixed simulation tick rate (20 ticks per second).
 pub const TICKS_PER_SECOND: u32 = 20;
@@ -45,6 +58,22 @@ impl Default for SimView {
             pitch: 0.0,
             fps: 0,
             ping_ms: 0,
+            protocol_version: target_protocol(),
+        }
+    }
+}
+
+impl SimView {
+    pub fn from_player(sim: &PlayerSim, fps: u32, ping_ms: u32) -> Self {
+        Self {
+            tick: sim.tick,
+            x: sim.x,
+            y: sim.y,
+            z: sim.z,
+            yaw: sim.yaw,
+            pitch: sim.pitch,
+            fps,
+            ping_ms,
             protocol_version: target_protocol(),
         }
     }

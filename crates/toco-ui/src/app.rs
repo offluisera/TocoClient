@@ -2,8 +2,8 @@
 
 use crate::i18n::Locale;
 use crate::model::{
-    AccountUiState, AssetSyncUiState, AuthFailReason, ControlId, HitRegion, ModCategory, ModFilter,
-    ModItem, ModKit, ProfileItem, Screen, ServerRestriction, ServerShortcut, UiAction, UiSettings,
+    AccountUiState, AssetSyncUiState, ControlId, HitRegion, ModCategory, ModFilter, ModItem,
+    ModKit, ProfileItem, Screen, ServerRestriction, ServerShortcut, UiAction, UiSettings,
 };
 
 /// Root interactive state driving all native Toco screens.
@@ -336,7 +336,7 @@ impl TocoAppState {
                 UiAction::None
             }
             ControlId::LoginMicrosoft => {
-                self.account = AccountUiState::Error(AuthFailReason::AppApprovalPending);
+                self.account = AccountUiState::WaitingBrowser;
                 UiAction::BeginMicrosoftLogin
             }
             ControlId::LoginExplore => {
@@ -391,8 +391,13 @@ impl TocoAppState {
                 UiAction::None
             }
             ControlId::ChunkPreviewBack => {
+                let was_in_world = self.screen == Screen::InWorld;
                 self.screen = Screen::Home;
-                UiAction::None
+                if was_in_world {
+                    UiAction::DisconnectServer
+                } else {
+                    UiAction::None
+                }
             }
             ControlId::HomeJoinServer(idx) => {
                 if !self.account.can_play() {
