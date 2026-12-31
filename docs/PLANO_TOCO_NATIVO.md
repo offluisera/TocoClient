@@ -98,12 +98,10 @@ São alvos, não promessas. Registre o PC usado em cada medição.
 
 - Rust estável 1.95 ou mais novo, edição 2024, alvo `x86_64-pc-windows-msvc`
 - Windows 10 e 11 primeiro. Linux só depois da fase 7
-- **O disco D: tinha só cerca de 9 GB livres em 30/12/2026.** A pasta de compilação pode passar disso. Configure-a no C: na fase 0:
+- **O disco D: tinha só cerca de 9 GB livres em 30/12/2026.** A pasta de compilação pode passar disso. Para não versionar um caminho fixo de Windows no Git (o que quebraria Linux/CI), mantenha `.cargo/config.toml` apenas com aliases portáveis (como `xtask`) e defina `CARGO_TARGET_DIR` no seu Windows (ou em `%USERPROFILE%\.cargo\config.toml`):
 
-```toml
-# .cargo/config.toml
-[build]
-target-dir = "C:/toco-target"
+```powershell
+setx CARGO_TARGET_DIR "C:\toco-target"
 ```
 
 ### 2.2 Bibliotecas
@@ -184,24 +182,27 @@ TocoClient/
 flowchart TD
   client[toco-client] --> mods[toco-mods]
   client --> ui[toco-ui]
+  client --> render[toco-render]
+  client --> sim[toco-sim]
+  client --> world[toco-world]
+  client --> assets[toco-assets]
   client --> account[toco-account]
   client --> social[toco-social]
   client --> update[toco-update]
   client --> net[toco-net]
   client --> audio[toco-audio]
   mods --> ui
-  mods --> sim[toco-sim]
-  ui --> render[toco-render]
-  render --> world[toco-world]
-  render --> assets[toco-assets]
+  mods --> sim
+  ui --> render
+  render --> world
+  render --> assets
   sim --> world
   sim --> protocol[toco-protocol]
   net --> protocol
   world --> protocol
-  world --> assets
 ```
 
-- `toco-protocol`, `toco-world` e `toco-sim` **não conhecem** janela, vídeo nem internet. Assim rodam em teste, sem abrir o jogo.
+- `toco-protocol`, `toco-world` e `toco-sim` **não conhecem** janela, vídeo nem internet (por isso `toco-world` não depende de `toco-assets`; dados de textura/UV entram apenas na camada de `toco-render`). Assim rodam em teste, sem abrir o jogo.
 - `toco-mods` lê o estado da simulação, mas **não altera** movimento, mira, cliques nem pacotes.
 
 ### 3.3 Threads
@@ -393,6 +394,7 @@ O que muda por não haver mais launcher separado:
 - "Baixando" mostra os arquivos da Mojang.
 - "RAM" sai dos ajustes, porque não há Java.
 - "Fechar jogo" vira "Sair do servidor".
+- "Um jogador" sai do menu principal nas Fases 1–7 (só multijogador; servidor integrado não faz parte do escopo inicial).
 
 **Regras de interface**
 
@@ -400,7 +402,7 @@ O que muda por não haver mais launcher separado:
 - Laranja é ação, azul é música. Um botão laranja por tela, com texto `#0E1116`.
 - Toda tela tem estados carregando, vazio e erro, e funciona pelo teclado.
 - Textos em `pt_br` e `en_us`, nunca soltos no código.
-- Artes em `D:\TocoClient\Designe`. O `toco-icone-pequeno.svg` é a base do ícone. Converta os WebP animados para folhas de quadros.
+- Artes em `Designe/` (cópias otimizadas para embutir ficam em `assets/`). O `toco-icone-pequeno.svg` é a base do ícone. Converta os WebP animados para folhas de quadros quando houver animação.
 - Aviso obrigatório no login, em Sobre e no instalador: `NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.`
 
 ---

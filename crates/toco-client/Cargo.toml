@@ -1,0 +1,30 @@
+[package]
+name = "toco-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "toco"
+path = "src/main.rs"
+
+[dependencies]
+thiserror.workspace = true
+toco-account.workspace = true
+toco-assets.workspace = true
+toco-audio.workspace = true
+toco-mods.workspace = true
+toco-net.workspace = true
+toco-render.workspace = true
+toco-sim.workspace = true
+toco-social.workspace = true
+toco-ui.workspace = true
+toco-update.workspace = true
+toco-world.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+winit.workspace = true

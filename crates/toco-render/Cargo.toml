@@ -1,0 +1,20 @@
+[package]
+name = "toco-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+cosmic-text.workspace = true
+thiserror.workspace = true
+toco-assets.workspace = true
+toco-world.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+winit.workspace = true

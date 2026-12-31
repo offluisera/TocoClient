@@ -1,0 +1,5 @@
+# Portable workspace Cargo configuration.
+# For custom build paths on Windows (e.g. low free space on D:), set:
+#   CARGO_TARGET_DIR=C:\toco-target
+[alias]
+xtask = "run --package xtask --"
